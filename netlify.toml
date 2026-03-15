@@ -3,7 +3,7 @@
 
 [[redirects]]
   from = "/api/*"
-  to = "https://invexa-stack.onrender.com/api/:splat"
+  to = "https://project-eujn.onrender.com/api/:splat"
   status = 200
   force = true
 
