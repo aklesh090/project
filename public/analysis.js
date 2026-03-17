@@ -11,20 +11,27 @@
 // ══════════════════════════════════════════
 const API = '';   // same origin
 
+function authHeaders() {
+  const token = localStorage.getItem('invexa_token');
+  const h = { 'Content-Type': 'application/json' };
+  if (token) h['Authorization'] = 'Bearer ' + token;
+  return h;
+}
+
 async function fetchProducts() {
-  const res = await fetch(`${API}/api/products`);
+  const res = await fetch(`${API}/api/products`, { headers: authHeaders() });
   if (!res.ok) throw new Error('Failed to fetch products');
   return res.json();
 }
 
 async function fetchSales(days = 180) {
-  const res = await fetch(`${API}/api/sales?days=${days}`);
+  const res = await fetch(`${API}/api/sales?days=${days}`, { headers: authHeaders() });
   if (!res.ok) throw new Error('Failed to fetch sales');
   return res.json();
 }
 
 async function fetchCategories() {
-  const res = await fetch(`${API}/api/categories`);
+  const res = await fetch(`${API}/api/categories`, { headers: authHeaders() });
   if (!res.ok) return [];
   return res.json();
 }
@@ -557,13 +564,9 @@ async function runAnalysis() {
     // 2️⃣ Fetch sales and build history
     if (!cachedHistory) {
       const sales = await fetchSales(180);
-      if (sales.length >= 7) {
-        cachedHistory = buildHistory(cachedProducts, sales, 180);
-        dataMode = 'api';
-      } else {
-        cachedHistory = generateDemoHistory(cachedProducts, 180);
-        dataMode = 'demo';
-      }
+      // Always use real data — no demo fallback when products exist
+      cachedHistory = buildHistory(cachedProducts, sales, 180);
+      dataMode = sales.length > 0 ? 'api' : 'api-empty';
     }
 
     // 3️⃣ Filter by category
@@ -619,13 +622,21 @@ async function runAnalysis() {
 //  INIT — Lazy-loaded when section becomes visible
 // ══════════════════════════════════════════
 let iaInitialized = false;
+// Expose globally so app.js can reset it when tab is switched
+Object.defineProperty(window, 'iaInitialized', {
+  get() { return iaInitialized; },
+  set(v) { iaInitialized = v; }
+});
 function initIntelligence() {
   if (iaInitialized) return;
   iaInitialized = true;
   document.getElementById('runAnalysisBtn').addEventListener('click', () => { cachedProducts = null; cachedHistory = null; runAnalysis(); });
-  document.getElementById('periodSelect').addEventListener('change', () => runAnalysis());
-  document.getElementById('forecastSelect').addEventListener('change', () => runAnalysis());
+  document.getElementById('periodSelect').addEventListener('change', () => { cachedHistory = null; runAnalysis(); });
+  document.getElementById('forecastSelect').addEventListener('change', () => { cachedHistory = null; runAnalysis(); });
   document.getElementById('categorySelect').addEventListener('change', () => runAnalysis());
+  // Always fetch fresh data on init
+  cachedProducts = null;
+  cachedHistory = null;
   runAnalysis();
 }
 // Make accessible globally for app.js

@@ -4,6 +4,7 @@ const mongoose = require('mongoose');
 const cors = require('cors');
 const morgan = require('morgan');
 const path = require('path');
+const { storeDb } = require('./middleware/storeDb');
 
 const app = express();
 const PORT = process.env.PORT || 5000;
@@ -24,43 +25,32 @@ if (process.env.NODE_ENV !== 'test') {
 // ─── Serve frontend static files ───────────────────────────────────────────────
 app.use(express.static(path.join(__dirname, 'public')));
 
-// ─── API Routes ────────────────────────────────────────────────────────────────
-app.use('/api/products', require('./routes/products'));
-app.use('/api/categories', require('./routes/categories'));
-app.use('/api/suppliers', require('./routes/suppliers'));
-app.use('/api/sales', require('./routes/sales'));
-app.use('/api/dashboard', require('./routes/dashboard'));
-app.use('/api/stock-adjustments', require('./routes/stockAdjustments'));
-app.use('/api/reorder', require('./routes/reorder'));
+// ─── Auth Routes (shared database — no store middleware) ───────────────────────
 app.use('/api/auth', require('./routes/auth'));
+
+// ─── Store-scoped API Routes (storeDb middleware applied) ──────────────────────
+app.use('/api/products', storeDb, require('./routes/products'));
+app.use('/api/categories', storeDb, require('./routes/categories'));
+app.use('/api/suppliers', storeDb, require('./routes/suppliers'));
+app.use('/api/sales', storeDb, require('./routes/sales'));
+app.use('/api/dashboard', storeDb, require('./routes/dashboard'));
+app.use('/api/stock-adjustments', storeDb, require('./routes/stockAdjustments'));
+app.use('/api/reorder', storeDb, require('./routes/reorder'));
 
 // ─── Health Check ──────────────────────────────────────────────────────────────
 app.get('/api/health', async (req, res) => {
     try {
-        const Product = require('./models/Product');
-        const Category = require('./models/Category');
-        const Supplier = require('./models/Supplier');
-
-        const [pCount, cCount, sCount] = await Promise.all([
-            Product.countDocuments(),
-            Category.countDocuments(),
-            Supplier.countDocuments()
-        ]);
-
         res.json({
             status: 'OK',
             timestamp: new Date().toISOString(),
-            database: mongoose.connection.readyState === 1 ? 'Connected' : 'Disconnected',
-            products: pCount,
-            categories: cCount,
-            suppliers: sCount
+            database: mongoose.connection.readyState === 1 ? 'Connected' : 'Disconnected'
         });
     } catch (err) {
         res.status(500).json({ status: 'ERROR', error: err.message });
     }
 });
 
-// ─── Login page route (login is now integrated into index.html) ────────────────
+// ─── Login page route ──────────────────────────────────────────────────────────
 app.get('/login', (req, res) => {
     res.redirect('/');
 });
@@ -70,7 +60,6 @@ app.get('*', (req, res) => {
     if (req.path.startsWith('/api')) {
         return res.status(404).json({ error: 'API endpoint not found' });
     }
-    // Serve the requested HTML file if it exists, otherwise fall back to index.html
     const requestedFile = path.join(__dirname, 'public', req.path);
     res.sendFile(requestedFile, (err) => {
         if (err) {
@@ -81,27 +70,24 @@ app.get('*', (req, res) => {
 
 // ─── Error Handler ─────────────────────────────────────────────────────────────
 app.use((err, req, res, next) => {
-    console.error('❌ Unhandled error:', err.stack);
+    console.error('Unhandled error:', err.stack);
     res.status(500).json({ error: 'Internal server error', details: err.message });
 });
 
 // ─── MongoDB Connection ────────────────────────────────────────────────────────
 mongoose.connect(MONGODB_URI)
     .then(() => {
-        console.log(`✅ MongoDB connected: ${MONGODB_URI}`);
+        console.log(`Connected to MongoDB`);
         app.listen(PORT, () => {
-            console.log(`\n🚀 InveXa sTacK Backend running on http://localhost:${PORT}`);
-            console.log(`📊 Dashboard:    http://localhost:${PORT}`);
-            console.log(`🔌 API Health:   http://localhost:${PORT}/api/health`);
-            console.log(`📦 Products API: http://localhost:${PORT}/api/products`);
-            console.log(`\n💡 First time? Run: node seed.js  (to populate sample data)`);
+            console.log(`\nInveXa sTacK Backend running on port ${PORT}`);
+            console.log(`Dashboard:    http://localhost:${PORT}`);
+            console.log(`API Health:   http://localhost:${PORT}/api/health`);
+            console.log(`\nMulti-store mode enabled. Each store uses its own database.`);
         });
     })
     .catch(err => {
-        console.error('❌ MongoDB connection failed:', err.message);
-        console.error('\n💡 Make sure MongoDB is running:');
-        console.error('   - Local: mongod (or start MongoDB service)');
-        console.error('   - Or update MONGODB_URI in .env file with your Atlas connection string\n');
+        console.error('MongoDB connection failed:', err.message);
+        console.error('\nMake sure MongoDB is running or update MONGODB_URI in .env\n');
         process.exit(1);
     });
 

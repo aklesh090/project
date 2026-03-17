@@ -18,16 +18,25 @@ class GroceryInventorySystem {
         this.init();
     }
 
-    // -”--”- API Helper -”--”--”--”--”--”--”--”--”--”--”--”--”--”--”--”--”--”--”--”--”--”--”--”--”--”--”--”--”--”--”--”--”--”--”--”--”--”--”--”--”--”--”--”--”--”--”--”--”--”--”--”--”--”--”--”--”--”--”--”-
+    // â"€â"€â"€ API Helper (with JWT auth) â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€
     async api(path, options = {}) {
         try {
-            const res = await fetch(`${API_BASE}${path}`, {
-                headers: { 'Content-Type': 'application/json' },
+            const token = localStorage.getItem('invexa_token');
+            const headers = { 'Content-Type': 'application/json' };
+            if (token) headers['Authorization'] = 'Bearer ' + token;
+            const res = await fetch(API_BASE + path, {
+                headers,
                 ...options,
                 body: options.body ? JSON.stringify(options.body) : undefined
             });
+            if (res.status === 401) {
+                localStorage.removeItem('invexa_token');
+                localStorage.removeItem('invexa_user');
+                window.location.href = '/login.html';
+                throw new Error('Session expired. Redirecting to login...');
+            }
             const data = await res.json();
-            if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
+            if (!res.ok) throw new Error(data.error || 'HTTP ' + res.status);
             return data;
         } catch (err) {
             if (err.message.includes('Failed to fetch') || err.message.includes('NetworkError')) {
@@ -234,6 +243,17 @@ class GroceryInventorySystem {
             });
         }
 
+        // Product barcode field: Enter key triggers Open Food Facts lookup
+        const productBarcodeField = document.getElementById('productBarcode');
+        if (productBarcodeField) {
+            productBarcodeField.addEventListener('keydown', (e) => {
+                if (e.key === 'Enter') { e.preventDefault(); this.lookupProductBarcode(productBarcodeField.value.trim()); }
+            });
+        }
+        // Restore saved Gemini API key
+        const savedGeminiKey = localStorage.getItem('gemini_api_key');
+        if (savedGeminiKey) { const gf = document.getElementById('geminiApiKey'); if (gf) gf.value = savedGeminiKey; }
+
         // Sale form enhancements
         const addSaleItemBtn = document.getElementById('addSaleItemBtn');
         if (addSaleItemBtn) {
@@ -299,6 +319,8 @@ class GroceryInventorySystem {
                     break;
                 case 'intelligence':
                     if (typeof window.initIntelligence === 'function') {
+                        // Reset initialised flag so it always fetches fresh data
+                        window.iaInitialized = false;
                         setTimeout(() => window.initIntelligence(), 100);
                     }
                     break;
@@ -726,7 +748,7 @@ class GroceryInventorySystem {
                     <div>
                         <strong>${this.escapeHtml(supplier.name)}</strong>
                         <div style="font-size: 0.8em; color: var(--color-text-secondary);">
-                            ${supplier.totalOrders} orders
+                           
                         </div>
                     </div>
                 </td>
@@ -979,6 +1001,15 @@ class GroceryInventorySystem {
         this.resetSaleForm();
         this.populateDropdowns();
         modal.classList.remove('hidden');
+        // Clear barcode lookup state
+        const barcodeInput = document.getElementById('saleBarcodeInput');
+        const resultEl = document.getElementById('barcodeLookupResult');
+        if (barcodeInput) {
+            barcodeInput.value = '';
+            // Enter key triggers lookup
+            barcodeInput.onkeydown = (e) => { if (e.key === 'Enter') { e.preventDefault(); this.lookupSaleBarcode(); } };
+        }
+        if (resultEl) resultEl.innerHTML = '';
     }
 
     showStockAdjustModal() {
@@ -1117,7 +1148,7 @@ class GroceryInventorySystem {
                 method: 'PATCH',
                 body: { adjustmentType, quantity, reason: reason || 'Manual adjustment', notes: notes || '' }
             });
-            this.showNotification(`Stock adjusted for ${result.product.name}: ${result.adjustment.oldStock} --- ${result.adjustment.newStock}`, 'success');
+            this.showNotification(`Stock adjusted for ${result.product.name}: ${result.adjustment.oldStock} → ${result.adjustment.newStock}`, 'success');
             this.closeAllModals();
             await this.refreshAllData();
         } catch (err) {
@@ -1216,7 +1247,7 @@ class GroceryInventorySystem {
                     </div>
                     
                     <div class="form-group">
-                        <label class="form-label">Subtotal</label>
+                        <label class="form-label">Subtotal (₹)</label>
                         <input type="text" class="form-control sale-subtotal" readonly>
                     </div>
                 </div>
@@ -1235,14 +1266,19 @@ class GroceryInventorySystem {
                 const saleItem = e.target.closest('.sale-item');
                 const priceField = saleItem.querySelector('.sale-price');
                 const quantityField = saleItem.querySelector('.sale-quantity');
+                const hint = saleItem.querySelector('.sale-stock-hint');
 
                 if (productId) {
                     const product = this.products.find(p => (p._id || p.id) == productId);
                     if (product) {
                         priceField.value = (product.sellingPrice || product.sell || 0).toFixed(2);
                         if (!quantityField.value || quantityField.value == '0') quantityField.value = 1;
+                        if (hint) hint.textContent = `Available: ${product.currentStock ?? 0} units`;
+                        quantityField.max = product.currentStock ?? 9999;
                         this.updateSaleItemSubtotal(saleItem);
                     }
+                } else {
+                    if (hint) hint.textContent = '';
                 }
             });
         });
@@ -1296,7 +1332,7 @@ class GroceryInventorySystem {
             const price = parseFloat(priceInput.value) || 0;
             const subtotal = quantity * price;
 
-            subtotalInput.value = `$${subtotal.toFixed(2)}`;
+            subtotalInput.value = `${subtotal.toFixed(2)}`;
             this.updateSaleTotal();
         }
     }
@@ -1335,66 +1371,56 @@ class GroceryInventorySystem {
             const field = document.getElementById(inputFieldId);
             if (field) {
                 field.value = barcode;
-                this.showNotification('Barcode scanned successfully!', 'success');
+                // If it's the product barcode field, run Open Food Facts lookup
+                if (inputFieldId === 'productBarcode') {
+                    this.lookupProductBarcode(barcode);
+                }
+                this.showNotification('Barcode scanned: ' + barcode, 'success');
             }
         });
+        this._scannerSource = inputFieldId; // track context
 
         const modal = document.getElementById('barcodeScanModal');
         modal.classList.remove('hidden');
 
-        // Check if Quagga is available
+        // Wire Enter key on manual input every time modal opens
+        const manualIn = document.getElementById('manualBarcodeInput');
+        if (manualIn) {
+            manualIn.value = '';
+            manualIn.onkeydown = (e) => { if (e.key === 'Enter') { e.preventDefault(); this.submitManualBarcode(); } };
+            setTimeout(() => manualIn.focus(), 100);
+        }
+
         if (typeof Quagga === 'undefined') {
-            // Simulate barcode scanning for demo purposes
-            setTimeout(() => {
-                const mockBarcode = '8901030875201'; // Use first product's barcode
-                this.stopBarcodeScanner();
-                this.closeAllModals();
-                this.barcodeCallback(mockBarcode);
-                this.showNotification('Demo: Scanned barcode ' + mockBarcode, 'info');
-            }, 2000);
+            this.showNotification('Camera scanner unavailable - enter the barcode manually below', 'info');
             return;
         }
 
-        // Initialize QuaggaJS
         Quagga.init({
             inputStream: {
                 name: "Live",
                 type: "LiveStream",
                 target: document.querySelector('#barcode-scanner'),
-                constraints: {
-                    width: 640,
-                    height: 480,
-                    facingMode: "environment"
-                }
+                constraints: { width: 640, height: 480, facingMode: "environment" }
             },
             decoder: {
-                readers: [
-                    "code_128_reader",
-                    "ean_reader",
-                    "ean_8_reader",
-                    "code_39_reader",
-                    "code_39_vin_reader",
-                    "codabar_reader",
-                    "upc_reader",
-                    "upc_e_reader",
-                    "i2of5_reader"
-                ]
+                readers: ["code_128_reader", "ean_reader", "ean_8_reader", "code_39_reader",
+                    "code_39_vin_reader", "codabar_reader", "upc_reader", "upc_e_reader", "i2of5_reader"]
             }
         }, (err) => {
             if (err) {
-                console.error('QuaggaJS initialization error:', err);
-                // Camera not available - user can use manual input below the scanner
-                this.showNotification('Camera not available - please type the barcode manually below', 'info');
+                console.error('QuaggaJS init error:', err);
+                this.showNotification('Camera not available - type the barcode manually below', 'info');
                 return;
             }
             Quagga.start();
         });
 
-        // Handle barcode detection
         Quagga.onDetected((data) => {
             const barcode = data.codeResult.code;
             this.stopBarcodeScanner();
-            this.closeAllModals();
+            // Only hide the scan modal, NOT all modals (so sale modal stays open)
+            document.getElementById('barcodeScanModal').classList.add('hidden');
             this.barcodeCallback(barcode);
         });
     }
@@ -1413,19 +1439,202 @@ class GroceryInventorySystem {
         }
         const barcode = input.value.trim();
         this.stopBarcodeScanner();
-        this.closeAllModals();
+        // Only close the scan modal, not all modals (keeps sale/product modal open)
+        document.getElementById('barcodeScanModal').classList.add('hidden');
         if (this.barcodeCallback) {
             this.barcodeCallback(barcode);
         }
         input.value = '';
-        this.showNotification(`Barcode ${barcode} entered successfully`, 'success');
+    }
+
+    // Look up product name/brand from Open Food Facts (free, no API key needed)
+    async lookupProductBarcode(barcode) {
+        if (!barcode) return;
+        try {
+            this.showNotification('Looking up product info...', 'info');
+            const res = await fetch(`https://world.openfoodfacts.org/api/v0/product/${barcode}.json`);
+            const data = await res.json();
+            if (data.status === 1 && data.product) {
+                const p = data.product;
+                const name = p.product_name || p.generic_name || '';
+                const brand = p.brands || '';
+                const fullName = [brand, name].filter(Boolean).join(' - ');
+                if (fullName) {
+                    const nameField = document.getElementById('productName');
+                    if (nameField && !nameField.value) nameField.value = fullName;
+                    this.showNotification(`Product found: ${fullName}`, 'success');
+                } else {
+                    this.showNotification('Barcode saved — no name found in database', 'info');
+                }
+            } else {
+                this.showNotification('Barcode saved — product not in Open Food Facts database', 'info');
+            }
+        } catch (err) {
+            console.warn('Open Food Facts lookup failed:', err);
+            this.showNotification('Barcode saved (product lookup unavailable)', 'info');
+        }
     }
 
     generateBarcode() {
-        // Generate a simple 13-digit barcode
         const timestamp = Date.now().toString();
         const random = Math.floor(Math.random() * 1000).toString().padStart(3, '0');
         return '890' + timestamp.slice(-7) + random;
+    }
+
+    // â"€â"€ Gemini AI Business Strategy â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€
+    async generateAIStrategy() {
+        const keyInput = document.getElementById('geminiApiKey');
+        const output = document.getElementById('aiStrategyOutput');
+        const btn = document.getElementById('aiStrategyBtn');
+
+        const savedKey = localStorage.getItem('gemini_api_key') || '';
+        if (keyInput && !keyInput.value && savedKey) keyInput.value = savedKey;
+        const apiKey = (keyInput && keyInput.value.trim()) || savedKey;
+
+        if (!apiKey) {
+            if (output) output.innerHTML = '<div style="color:#ef4444;padding:12px;border-radius:8px;background:rgba(239,68,68,0.08);"><i class="fas fa-key"></i> Please paste your free Gemini API key. Get one free (no credit card) at <a href="https://ai.google.dev" target="_blank" style="color:#4285F4;">ai.google.dev</a>.</div>';
+            return;
+        }
+        if (!this.products || this.products.length === 0) {
+            if (output) output.innerHTML = '<div style="color:#f59e0b;padding:12px;"><i class="fas fa-exclamation-triangle"></i> Run <strong>Advanced Analytics</strong> first to load inventory data.</div>';
+            return;
+        }
+
+        if (btn) { btn.disabled = true; btn.innerHTML = '<i class="fas fa-spinner fa-spin"></i> Analysing...'; }
+        if (output) output.innerHTML = '<div style="text-align:center;padding:24px;color:var(--color-text-secondary);"><i class="fas fa-brain fa-spin" style="font-size:1.5rem;"></i><br><br>Gemini is analysing your store data...</div>';
+
+        try {
+            const products = this.products || [];
+            const ts = this.realSalesTimeSeries || [];
+            const totalRevenue = ts.reduce((s, d) => s + (d.totalSales || 0), 0);
+            const recentRev = ts.slice(-7).reduce((s, d) => s + (d.totalSales || 0), 0);
+            const prevRev = ts.slice(-14, -7).reduce((s, d) => s + (d.totalSales || 0), 0);
+            const trendPct = prevRev > 0 ? ((recentRev - prevRev) / prevRev * 100).toFixed(1) : '0';
+            const topByRev = [...products].sort((a, b) => (b.sellingPrice * (b.salesVelocity || 0)) - (a.sellingPrice * (a.salesVelocity || 0))).slice(0, 8);
+            const stockOutRisk = products.filter(p => (p.salesVelocity || 0) > 0 && Math.floor(p.currentStock / (p.salesVelocity || 1)) <= 7 && p.currentStock > 0).slice(0, 5);
+            const overstocked = products.filter(p => (p.salesVelocity || 0) > 0 && (p.currentStock / (p.salesVelocity || 1)) > 60).slice(0, 5);
+            const lowMargin = products.filter(p => p.sellingPrice > 0 && ((p.sellingPrice - (p.costPrice || 0)) / p.sellingPrice * 100) < 15).slice(0, 5);
+            const nearExpiry = products.filter(p => { if (!p.expiryDate) return false; const d = (new Date(p.expiryDate) - new Date()) / 86400000; return d > 0 && d <= 30; }).slice(0, 5);
+            const f = n => 'Rs.' + (n || 0).toLocaleString('en-IN');
+
+            const prompt = `You are an expert retail business consultant for Indian retail stores. Analyse this real inventory data and create a practical business strategy.
+
+STORE DATA:
+- Products: ${products.length} | Revenue (90d): ${f(totalRevenue)} | Week-on-Week Trend: ${trendPct}% ${parseFloat(trendPct) >= 0 ? '(growing)' : '(declining)'}
+
+TOP REVENUE DRIVERS:
+${topByRev.map(p => `- ${p.name}: ${f(p.sellingPrice)}/unit, velocity: ${p.salesVelocity || 0}/day, stock: ${p.currentStock}`).join('\n')}
+
+URGENT REORDER (stockout risk): ${stockOutRisk.length > 0 ? stockOutRisk.map(p => p.name + ' (' + Math.floor(p.currentStock / (p.salesVelocity || 1)) + 'd left)').join(', ') : 'None'}
+OVERSTOCKED (capital tied up): ${overstocked.length > 0 ? overstocked.map(p => p.name + ' (' + Math.floor(p.currentStock / (p.salesVelocity || 1)) + 'd supply)').join(', ') : 'None'}
+LOW MARGIN (<15%): ${lowMargin.length > 0 ? lowMargin.map(p => p.name + ' (' + ((p.sellingPrice - (p.costPrice || 0)) / p.sellingPrice * 100).toFixed(0) + '%)').join(', ') : 'None'}
+NEAR EXPIRY (30d): ${nearExpiry.length > 0 ? nearExpiry.map(p => p.name).join(', ') : 'None'}
+
+Generate a business strategy with these sections:
+**1. Executive Summary**
+**2. Top 3 Immediate Actions** (with specific expected impact)
+**3. Pricing Strategy** (which products to reprice and suggested price range)
+**4. Inventory Actions** (reorder, reduce, clearance)
+**5. 30-Day Revenue Growth Plan**
+**6. Risk Alerts**
+
+Use the actual product names. Be specific and concise for a small retail owner.`;
+
+            const resp = await fetch('https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=' + apiKey, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ contents: [{ parts: [{ text: prompt }] }], generationConfig: { temperature: 0.7, maxOutputTokens: 2048 } })
+            });
+            if (!resp.ok) { const e = await resp.json(); throw new Error(e.error?.message || 'API error ' + resp.status); }
+            const data = await resp.json();
+            const text = data.candidates?.[0]?.content?.parts?.[0]?.text || 'No response generated.';
+
+            const html = text
+                .replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>')
+                .replace(/^### (.+)$/gm, '<h4 style="color:var(--color-primary);margin:14px 0 4px;">$1</h4>')
+                .replace(/^## (.+)$/gm, '<h3 style="margin:16px 0 6px;border-bottom:1px solid var(--color-border);padding-bottom:4px;">$1</h3>')
+                .replace(/^- (.+)$/gm, '<li style="margin:3px 0;">$1</li>')
+                .replace(/\n\n/g, '<br><br>').replace(/\n/g, '<br>');
+
+            if (output) output.innerHTML = `<div style="border-radius:10px;padding:18px;background:var(--color-surface);border:1px solid var(--color-border);line-height:1.75;font-size:0.875rem;"><div style="display:flex;align-items:center;gap:8px;margin-bottom:12px;padding-bottom:10px;border-bottom:1px solid var(--color-border);"><i class="fas fa-robot" style="color:#4285F4;font-size:1.1rem;"></i><strong style="color:#4285F4;">Gemini AI Analysis</strong><span style="font-size:0.72rem;color:var(--color-text-secondary);margin-left:auto;">${new Date().toLocaleString('en-IN')}</span></div>${html}</div>`;
+            localStorage.setItem('gemini_api_key', apiKey);
+
+        } catch (err) {
+            console.error('Gemini error:', err);
+            if (output) output.innerHTML = '<div style="color:#ef4444;padding:12px;border-radius:8px;background:rgba(239,68,68,0.08);"><i class="fas fa-exclamation-triangle"></i> Error: ' + err.message + '<br><small>Check that your API key is correct and has quota remaining.</small></div>';
+        } finally {
+            if (btn) { btn.disabled = false; btn.innerHTML = '<i class="fas fa-sparkles"></i> Generate AI Plan'; }
+        }
+    }
+
+    // â"€â"€ Barcode lookup directly inside the Sale modal â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€
+    lookupSaleBarcode() {
+        const input = document.getElementById('saleBarcodeInput');
+        const resultEl = document.getElementById('barcodeLookupResult');
+        if (!input) return;
+        const barcode = input.value.trim();
+        if (!barcode) {
+            if (resultEl) resultEl.innerHTML = '<span style="color:#ef4444;">Please enter a barcode number.</span>';
+            return;
+        }
+
+        // Search live products by barcode
+        const product = this.products.find(p => p.barcode === barcode);
+        if (!product) {
+            if (resultEl) resultEl.innerHTML = `<span style="color:#ef4444;">âŒ No product found with barcode <strong>${barcode}</strong>. Check barcode or add product first.</span>`;
+            return;
+        }
+
+        // Check stock
+        const stock = product.currentStock ?? 0;
+        if (stock <= 0) {
+            if (resultEl) resultEl.innerHTML = `<span style="color:#f59e0b;">⚠️ <strong>${product.name}</strong> is out of stock (0 units). Cannot record sale.</span>`;
+            return;
+        }
+
+        // Fill the first sale item
+        const firstItem = document.querySelector('#saleItems .sale-item');
+        if (firstItem) {
+            const select = firstItem.querySelector('.sale-product');
+            const priceInput = firstItem.querySelector('.sale-price');
+            const qtyInput = firstItem.querySelector('.sale-quantity');
+            const hint = firstItem.querySelector('.sale-stock-hint');
+
+            if (select) {
+                // Set the product by id
+                const pid = product._id || product.id;
+                select.value = pid;
+                // Trigger change to populate price via existing listener
+                select.dispatchEvent(new Event('change'));
+            }
+            if (priceInput && !priceInput.value) {
+                priceInput.value = product.sellingPrice || '';
+            }
+            if (qtyInput && !qtyInput.value) {
+                qtyInput.value = 1;
+                qtyInput.max = stock;
+            }
+            if (hint) {
+                hint.textContent = `Available stock: ${stock} units`;
+            }
+            this.updateSaleItemSubtotal(firstItem);
+        }
+
+        if (resultEl) {
+            resultEl.innerHTML = `<span style="color:#10b981;">✅ Found: <strong>${product.name}</strong> | Price: ₹${product.sellingPrice} | Stock: ${stock} units</span>`;
+        }
+        input.value = '';
+        this.showNotification(`Product found: ${product.name} (${stock} units in stock)`, 'success');
+    }
+
+    scanSaleBarcode() {
+        this.startBarcodeScanner(null, (barcode) => {
+            const input = document.getElementById('saleBarcodeInput');
+            if (input) {
+                input.value = barcode;
+                this.lookupSaleBarcode();
+            }
+        });
     }
 
     // Utility functions
@@ -1871,7 +2080,7 @@ class GroceryInventorySystem {
                 head: [['Name', 'Contact', 'Phone', 'Email', 'Reliability %', 'Lead Time', 'Total Orders']],
                 body: this.suppliers.map(s => [
                     s.name, s.contact || '', s.phone || '', s.email || '',
-                    `${s.reliability || 0}%`, `${s.avgLeadTime || 0} days`, s.totalOrders || 0
+                    `${s.reliability || 0}%`, `${s.avgLeadTime || 0} days`, `${s.totalOrders || 0}%`
                 ]),
                 styles: { fontSize: 8, cellPadding: 2 },
                 headStyles: { fillColor: primaryColor, textColor: 255, fontStyle: 'bold' },
@@ -1927,7 +2136,10 @@ class GroceryInventorySystem {
 
         try {
             // Fetch REAL sales data from API (last 180 days for robust training)
-            const res = await fetch(`${API_BASE}/sales?days=180`);
+            const token = localStorage.getItem('invexa_token');
+            const authH = { 'Content-Type': 'application/json' };
+            if (token) authH['Authorization'] = 'Bearer ' + token;
+            const res = await fetch(`${API_BASE}/sales?days=180`, { headers: authH });
             const realSales = await res.json();
 
             // Aggregate real sales by date - fill every day in range
@@ -1962,8 +2174,8 @@ class GroceryInventorySystem {
             this.generateAdvancedInsights(period, type, aggregation, model);
 
             const dataLabel = realSales.length > 0
-                ? `✅ Forecasting complete ” ${realSales.length} real sales records analysed!`
-                : ' No sales recorded yet ” forecasts will improve as you record sales';
+                ? `✅ Forecasting complete   ${realSales.length} real sales records analysed!`
+                : ' No sales recorded yet   forecasts will improve as you record sales';
             this.showNotification(dataLabel, realSales.length > 0 ? 'success' : 'info');
         } catch (err) {
             console.error('Analytics error:', err);
@@ -2033,7 +2245,7 @@ class GroceryInventorySystem {
     }
 
     generateExtendedHistoricalData() {
-        // Use REAL sales time series if available ” no fake data generation
+        // Use REAL sales time series if available   no fake data generation
         if (this.realSalesTimeSeries && this.realSalesTimeSeries.length > 0) {
             this.extendedSalesData = this.realSalesTimeSeries;
             return;
@@ -2091,7 +2303,7 @@ class GroceryInventorySystem {
         this._renderForecastChart(ctx, salesData, historicalSales, forecast, period, 'SARIMA Sales Forecast', '#ef4444', 'rgba(239,68,68,0.1)');
     }
 
-    // -”--”- Exponential Smoothing Chart -”--”-
+    // - -- - Exponential Smoothing Chart - -- -
     createExponentialSmoothingChart(period) {
         const ctx = document.getElementById('salesForecastChart');
         if (!ctx) return;
@@ -2103,7 +2315,7 @@ class GroceryInventorySystem {
         this._renderForecastChart(ctx, salesData, historicalSales, forecast, period, 'Holt-Winters Exponential Smoothing', '#e67e22', 'rgba(230,126,34,0.1)');
     }
 
-    // -”--”- Linear Regression Chart -”--”-
+    // - -- - Linear Regression Chart - -- -
     createLinearForecastChart(period) {
         const ctx = document.getElementById('salesForecastChart');
         if (!ctx) return;
@@ -2115,7 +2327,7 @@ class GroceryInventorySystem {
         this._renderForecastChart(ctx, salesData, historicalSales, forecast, period, 'Linear Regression Forecast', '#8b5cf6', 'rgba(139,92,246,0.1)');
     }
 
-    // -”--”- Shared forecast chart renderer -”--”-
+    // - -- - Shared forecast chart renderer - -- -
     _renderForecastChart(ctx, salesData, historicalSales, forecast, period, modelLabel, fgColor, bgColor) {
         const labels = [];
         const lastDate = new Date(salesData[salesData.length - 1].date);
@@ -2218,7 +2430,7 @@ class GroceryInventorySystem {
         return forecast;
     }
 
-    // -”--”- Exponential Smoothing (Holt-Winters Triple) -”--”-
+    // - -- - Exponential Smoothing (Holt-Winters Triple) - -- -
     exponentialSmoothingForecast(data, periods) {
         const n = data.length;
         if (n < 8) return Array(periods).fill(0);
@@ -3038,7 +3250,7 @@ class GroceryInventorySystem {
         const salesCount = this._realSaleCount || 0;
         const products = this.products || [];
 
-        // -”--”- Real metrics computation -”--”-
+        // - -- - Real metrics computation - -- -
         const totalRev = ts.reduce((s, d) => s + d.totalSales, 0);
         const totalTxns = ts.reduce((s, d) => s + d.transactions, 0);
         const totalItems = ts.reduce((s, d) => s + d.items, 0);
@@ -3055,7 +3267,7 @@ class GroceryInventorySystem {
         const prev7Rev = prev7.reduce((s, d) => s + d.totalSales, 0);
         const weekGrowth = prev7Rev > 0 ? ((last7Rev - prev7Rev) / prev7Rev * 100) : 0;
 
-        // -”--”- 1. Revenue & Growth Insight -”--”-
+        // - -- - 1. Revenue & Growth Insight - -- -
         const growthIcon = growthPct >= 0 ? 'fa-arrow-up' : 'fa-arrow-down';
         const growthClass = growthPct >= 5 ? '' : growthPct < -5 ? 'alert-item--warning' : '';
         insights.push(`<div class="alert-item ${growthClass}">
@@ -3065,11 +3277,11 @@ class GroceryInventorySystem {
                 30-day revenue: ₹${last30Rev.toFixed(0).replace(/\B(?=(\d{3})+(?!\d))/g, ',')}
                 (<i class="fas ${growthIcon}"></i> ${growthPct >= 0 ? '+' : ''}${growthPct.toFixed(1)}% vs prior 30d).
                 Week-on-week: ${weekGrowth >= 0 ? '+' : ''}${weekGrowth.toFixed(1)}%.
-                ${salesCount === 0 ? '<br><em> No sales recorded yet ” start recording sales to see real insights!</em>' : ''}</p>
+                ${salesCount === 0 ? '<br><em> No sales recorded yet   start recording sales to see real insights!</em>' : ''}</p>
             </div>
         </div>`);
 
-        // -”--”- 2. Forecast Confidence -”--”-
+        // - -- - 2. Forecast Confidence - -- -
         const salesValues = ts.filter(d => d.totalSales > 0).map(d => d.totalSales);
         const mean = salesValues.length > 0 ? salesValues.reduce((s, v) => s + v, 0) / salesValues.length : 0;
         const variance = salesValues.length > 1 ? salesValues.reduce((s, v) => s + (v - mean) ** 2, 0) / (salesValues.length - 1) : 0;
@@ -3082,12 +3294,12 @@ class GroceryInventorySystem {
                 <h4><i class="fas fa-brain"></i> ${model.toUpperCase()} Forecast (${period}-Day)</h4>
                 <p>Projected ${period}-day revenue: <strong>₹${forecastedRev.toFixed(0).replace(/\B(?=(\d{3})+(?!\d))/g, ',')}</strong>
                 (using ${activeDays}-day training data).
-                Model confidence: <strong>${confidence} (~${confPct}%)</strong> ” coefficient of variation: ${cv.toFixed(1)}%.
-                ${cv > 40 ? 'High volatility detected ” consider shorter forecast windows.' : 'Sales are relatively stable ” forecasts are reliable.'}</p>
+                Model confidence: <strong>${confidence} (~${confPct}%)</strong>   coefficient of variation: ${cv.toFixed(1)}%.
+                ${cv > 40 ? 'High volatility detected   consider shorter forecast windows.' : 'Sales are relatively stable   forecasts are reliable.'}</p>
             </div>
         </div>`);
 
-        // -”--”- 3. Anomaly Detection (real) -”--”-
+        // - -- - 3. Anomaly Detection (real) - -- -
         const data = ts.map(d => d.totalSales);
         const anomalies = this.detectAnomalies(data);
         const anomalyCount = anomalies.filter(Boolean).length;
@@ -3100,11 +3312,11 @@ class GroceryInventorySystem {
                 <p>Found <strong>${anomalyCount} anomalies</strong> (${anomalyRate.toFixed(1)}% of ${data.length} days).
                 ${anomalyCount > 0 ? `Recent anomaly dates: ${anomalyDates.slice(-3).join(', ')}.` : 'No anomalies detected.'}
                 ${anomalyCount > 5 ? ' High anomaly rate may indicate promotions, stock issues, or supply disruptions.' :
-                anomalyCount > 0 ? ' Low anomaly count ” normal for occasional promotions or events.' : ' Stable sales pattern.'}</p>
+                anomalyCount > 0 ? ' Low anomaly count   normal for occasional promotions or events.' : ' Stable sales pattern.'}</p>
             </div>
         </div>`);
 
-        // -”--”- 4. Seasonal Analysis (real computed) -”--”-
+        // - -- - 4. Seasonal Analysis (real computed) - -- -
         const sm = this.getSeasonalMultiplier();
         const currentMonth = new Date().getMonth();
         const curSeason = sm[currentMonth];
@@ -3115,14 +3327,14 @@ class GroceryInventorySystem {
         insights.push(`<div class="alert-item">
             <div class="alert-content">
                 <h4><i class="fas fa-calendar-alt"></i> Seasonal Intelligence (Computed from Your Data)</h4>
-                <p>Current month (${months[currentMonth]}): <strong>${seasonLabel}</strong> ” demand index ${curSeason.toFixed(2)}x.
+                <p>Current month (${months[currentMonth]}): <strong>${seasonLabel}</strong>   demand index ${curSeason.toFixed(2)}x.
                 ${sm[peakIdx] > 1 ? `Peak month: <strong>${months[peakIdx]}</strong> (${((sm[peakIdx] - 1) * 100).toFixed(0)}% above average).` : ''}
                 ${sm[troughIdx] < 1 ? `Lowest month: <strong>${months[troughIdx]}</strong> (${((1 - sm[troughIdx]) * 100).toFixed(0)}% below average).` : ''}
                 ${salesCount < 30 ? '<br><em>Note: Seasonal patterns need 60+ days of sales data for accuracy.</em>' : ''}</p>
             </div>
         </div>`);
 
-        // -”--”- 5. Procurement (real stock analysis) -”--”-
+        // - -- - 5. Procurement (real stock analysis) - -- -
         const lowStock = products.filter(p => (p.currentStock || 0) <= (p.minimumStock || 0));
         const criticalStock = products.filter(p => {
             const vel = p.salesVelocity || 1;
@@ -3137,7 +3349,7 @@ class GroceryInventorySystem {
             </div>
         </div>`);
 
-        // -”--”- 6. AI Business Recommendations -”--”-
+        // - -- - 6. AI Business Recommendations - -- -
         const totalInvValue = products.reduce((s, p) => s + (p.costPrice || 0) * (p.currentStock || 0), 0);
         const avgMargin = products.length > 0 ? products.reduce((s, p) => {
             const m = p.sellingPrice > 0 ? ((p.sellingPrice - (p.costPrice || 0)) / p.sellingPrice * 100) : 0;
@@ -3150,15 +3362,15 @@ class GroceryInventorySystem {
         });
 
         const recs = [];
-        if (growthPct > 10) recs.push(`ðŸ“ˆ Revenue is growing ${growthPct.toFixed(0)}% ” consider increasing stock of top-selling items to capitalise on momentum.`);
-        if (growthPct < -10) recs.push(`ðŸ“‰ Revenue declining ${Math.abs(growthPct).toFixed(0)}% ” review pricing strategy, run promotions, or reduce slow-movers.`);
-        if (lowMarginHighVelocity.length > 0) recs.push(`ðŸ’ ${lowMarginHighVelocity.length} fast-selling products have margins below 15% ” renegotiate supplier rates or increase selling prices by 5-10%.`);
-        if (highMarginProducts.length > 0) recs.push(`â­ ${highMarginProducts.length} products with 35%+ margins ” prioritise stock availability for: ${highMarginProducts.slice(0, 3).map(p => p.name).join(', ')}.`);
-        if (criticalStock.length > 0) recs.push(`ðŸš¨ ${criticalStock.length} items stockout imminent ” place emergency orders today to prevent lost sales.`);
-        if (totalInvValue > dailyAvg * 60) recs.push(`ðŸ“¦ Inventory value (₹${(totalInvValue / 1000).toFixed(0)}K) covers ${(totalInvValue / dailyAvg).toFixed(0)} days of sales ” consider reducing slow-moving stock to free up capital.`);
-        if (avgMargin < 20) recs.push(` Average margin ${avgMargin.toFixed(1)}% is below healthy (25%+) ” audit cost prices and negotiate bulk discounts.`);
-        if (avgMargin >= 30) recs.push(`✅ Strong average margin of ${avgMargin.toFixed(1)}% ” maintain current pricing strategy.`);
-        if (salesCount === 0) recs.push('ðŸ’¡ Start recording sales to unlock AI-powered insights, demand forecasting, and stock optimisation.');
+        if (growthPct > 10) recs.push(`📈 Revenue is growing ${growthPct.toFixed(0)}% - consider increasing stock of top-selling items to capitalise on momentum.`);
+        if (growthPct < -10) recs.push(`📉 Revenue declining ${Math.abs(growthPct).toFixed(0)}% - review pricing strategy, run promotions, or reduce slow-movers.`);
+        if (lowMarginHighVelocity.length > 0) recs.push(`💰 ${lowMarginHighVelocity.length} fast-selling products have margins below 15% - renegotiate supplier rates or increase selling prices by 5-10%.`);
+        if (highMarginProducts.length > 0) recs.push(`⭐ ${highMarginProducts.length} products with 35%+ margins - prioritise stock availability for: ${highMarginProducts.slice(0, 3).map(p => p.name).join(', ')}.`);
+        if (criticalStock.length > 0) recs.push(`🚨 ${criticalStock.length} items stockout imminent - place emergency orders today to prevent lost sales.`);
+        if (totalInvValue > dailyAvg * 60) recs.push(`📦 Inventory value (₹${(totalInvValue / 1000).toFixed(0)}K) covers ${(totalInvValue / dailyAvg).toFixed(0)} days of sales - consider reducing slow-moving stock to free up capital.`);
+        if (avgMargin < 20) recs.push(`⚠️ Average margin ${avgMargin.toFixed(1)}% is below healthy (25%+) - audit cost prices and negotiate bulk discounts.`);
+        if (avgMargin >= 30) recs.push(`✅ Strong average margin of ${avgMargin.toFixed(1)}% - maintain current pricing strategy.`);
+        if (salesCount === 0) recs.push('💡 Start recording sales to unlock AI-powered insights, demand forecasting, and stock optimisation.');
         if (recs.length === 0) recs.push('✅ Your business metrics look healthy. Continue monitoring for emerging trends.');
 
         insights.push(`<div class="alert-item">
@@ -3169,6 +3381,36 @@ class GroceryInventorySystem {
         </div>`);
 
         insightsDiv.innerHTML = insights.join('');
+
+        // â"€â"€ Gemini AI Enhancement â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€\_prediction
+        const aiKey = localStorage.getItem('gemini_api_key');
+        if (aiKey) {
+            const aiCard = document.createElement('div');
+            aiCard.className = 'alert-item';
+            aiCard.style.cssText = 'border-left-color:#4285F4;';
+            aiCard.innerHTML = `<div class="alert-content"><h4><i class="fas fa-robot" style="color:#4285F4;margin-right:6px;"></i>AI Forecast Commentary <small style="font-weight:400;color:var(--color-text-secondary);">(Gemini 2.5)</small></h4><p id="aiPredictionText"><i class="fas fa-spinner fa-spin"></i> Generating AI analysis...</p></div>`;
+            insightsDiv.appendChild(aiCard);
+            const ts2 = this.realSalesTimeSeries || [];
+            const last30Rev2 = ts2.slice(-30).reduce((s, d) => s + d.totalSales, 0);
+            const activeDays2 = ts2.filter(d => d.totalSales > 0).length;
+            const dailyAvg2 = activeDays2 > 0 ? (ts2.reduce((s, d) => s + d.totalSales, 0) / activeDays2) : 0;
+            const prev7 = ts2.slice(-14, -7).reduce((s, d) => s + d.totalSales, 0);
+            const last7 = ts2.slice(-7).reduce((s, d) => s + d.totalSales, 0);
+            const wkTrend = prev7 > 0 ? ((last7 - prev7) / prev7 * 100).toFixed(1) : '0';
+            const top5 = (this.products || []).sort((a, b) => (b.sellingPrice * (b.salesVelocity || 0)) - (a.sellingPrice * (a.salesVelocity || 0))).slice(0, 5);
+            const risks = (this.products || []).filter(p => (p.salesVelocity || 0) > 0 && p.currentStock / (p.salesVelocity || 1) <= 7).slice(0, 4);
+            const prompt = `You are a retail forecast analyst. Give 4 concise bullet points on the ${period}-day ${type} outlook for a small Indian retail store.\nKey data — Model: ${model}, Daily avg rev: Rs.${dailyAvg2.toFixed(0)}, Last 30d: Rs.${last30Rev2.toFixed(0)}, WoW trend: ${wkTrend}%, Sales records: ${this._realSaleCount || 0}, Top products: ${top5.map(p => p.name).join(', ')}, Stockout risks: ${risks.length > 0 ? risks.map(p => p.name).join(', ') : 'None'}.\nBullets must cover: (1) ${period}-day revenue forecast, (2) biggest risk, (3) one action to take this week, (4) forecast confidence. Use - bullet format, be brief.`;
+            fetch('https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=' + aiKey, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ contents: [{ parts: [{ text: prompt }] }], generationConfig: { temperature: 0.6, maxOutputTokens: 400 } }) })
+                .then(r => r.json()).then(data => {
+                    const txt = data.candidates?.[0]?.content?.parts?.[0]?.text || 'No response.';
+                    const html = txt.replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>').replace(/^[-"¢]\s?(.+)$/gm, '<li style="margin:5px 0;">$1</li>').replace(/\n/g, '');
+                    const el = document.getElementById('aiPredictionText');
+                    if (el) el.innerHTML = `<ul style="margin:4px 0;padding-left:16px;">${html}</ul>`;
+                }).catch(err => {
+                    const el = document.getElementById('aiPredictionText');
+                    if (el) el.innerHTML = '<span style="color:#f59e0b;font-size:0.8rem;">AI unavailable: ' + err.message + '</span>';
+                });
+        }
     }
 
     exportAnalytics() {
@@ -3611,7 +3853,7 @@ class GroceryInventorySystem {
         const products = this.products;
         const ts = this.realSalesTimeSeries || [];
 
-        // -”--”- Stock-Out Risk -”--”-
+        // - -- - Stock-Out Risk - -- -
         const stockOutRisk = products.filter(p => {
             const velocity = p.salesVelocity || 1;
             const daysLeft = velocity > 0 ? Math.floor(p.currentStock / velocity) : 999;
@@ -3623,7 +3865,7 @@ class GroceryInventorySystem {
             daysLeft: Math.floor(p.currentStock / (p.salesVelocity || 1))
         })).sort((a, b) => a.daysLeft - b.daysLeft).slice(0, 5);
 
-        // -”--”- Overstock Warning -”--”-
+        // - -- - Overstock Warning - -- -
         const overstocked = products.filter(p => {
             const velocity = p.salesVelocity || 1;
             const daysOfStock = velocity > 0 ? p.currentStock / velocity : 999;
@@ -3635,7 +3877,7 @@ class GroceryInventorySystem {
             value: p.costPrice * p.currentStock
         })).sort((a, b) => b.daysOfStock - a.daysOfStock).slice(0, 5);
 
-        // -”--”- Margin Opportunities -”--”-
+        // - -- - Margin Opportunities - -- -
         const lowMarginProducts = products.filter(p => {
             const margin = p.costPrice > 0 ? ((p.sellingPrice - p.costPrice) / p.costPrice * 100) : 0;
             return margin < 15 && margin >= 0 && p.currentStock > 0;
@@ -3645,14 +3887,14 @@ class GroceryInventorySystem {
             suggestedPrice: Math.ceil(p.costPrice * 1.25)
         })).slice(0, 5);
 
-        // -”--”- Revenue Trend -”--”-
+        // - -- - Revenue Trend - -- -
         const totalRevenue = ts.reduce((s, d) => s + d.totalSales, 0);
         const recentDays = ts.slice(-7);
         const olderDays = ts.slice(-14, -7);
         const recentAvg = recentDays.length > 0 ? recentDays.reduce((s, d) => s + d.totalSales, 0) / recentDays.length : 0;
         const olderAvg = olderDays.length > 0 ? olderDays.reduce((s, d) => s + d.totalSales, 0) / olderDays.length : 0;
         const trendPct = olderAvg > 0 ? ((recentAvg - olderAvg) / olderAvg * 100) : 0;
-        const trendDir = trendPct >= 0 ? 'ðŸ“ˆ' : 'ðŸ“‰';
+        const trendDir = trendPct >= 0 ? '📈' : '📉';
         const trendColor = trendPct >= 0 ? '#10b981' : '#ef4444';
 
         container.innerHTML = `
@@ -3700,7 +3942,7 @@ class GroceryInventorySystem {
                         ${overstocked.map(p => `
                             <div style="display:flex;justify-content:space-between;align-items:center;padding:8px 0;border-bottom:1px solid var(--color-border);">
                                 <strong>${p.name}</strong>
-                                <span style="color:#f59e0b;">${p.daysOfStock}d supply Â· ₹${p.value.toLocaleString('en-IN')}</span>
+                                <span style="color:#f59e0b;">${p.daysOfStock}d supply Ã‚· ₹${p.value.toLocaleString('en-IN')}</span>
                             </div>
                         `).join('')}
                     </div>
@@ -3717,7 +3959,7 @@ class GroceryInventorySystem {
                         ${lowMarginProducts.map(p => `
                             <div style="display:flex;justify-content:space-between;align-items:center;padding:8px 0;border-bottom:1px solid var(--color-border);">
                                 <strong>${p.name}</strong>
-                                <span style="color:#8b5cf6;">${p.margin.toFixed(1)}% â†’ suggest ₹${p.suggestedPrice}</span>
+                                <span style="color:#8b5cf6;">${p.margin.toFixed(1)}% Ã¢" ’ suggest ₹${p.suggestedPrice}</span>
                             </div>
                         `).join('')}
                     </div>
@@ -3728,11 +3970,86 @@ class GroceryInventorySystem {
                 </div>`}
             </div>
         `;
+
+        // Also populate the Business Strategy tab's real-data container
+        const realCards = document.getElementById('realStrategyCards');
+        if (realCards) {
+            const topProducts = [...products]
+                .sort((a, b) => (b.sellingPrice * (b.salesVelocity || 0)) - (a.sellingPrice * (a.salesVelocity || 0)))
+                .slice(0, 5);
+            const highMargin = products.filter(p => p.sellingPrice > 0 && ((p.sellingPrice - (p.costPrice || 0)) / p.sellingPrice * 100) > 30)
+                .sort((a, b) => b.sellingPrice - a.sellingPrice).slice(0, 5);
+            const slowMovers = products.filter(p => (p.salesVelocity || 0) < 2 && p.currentStock > 10)
+                .sort((a, b) => a.salesVelocity - b.salesVelocity).slice(0, 5);
+            const nearExpiry = products.filter(p => {
+                if (!p.expiryDate) return false;
+                const diff = (new Date(p.expiryDate) - new Date()) / (1000 * 60 * 60 * 24);
+                return diff > 0 && diff <= 30;
+            }).sort((a, b) => new Date(a.expiryDate) - new Date(b.expiryDate)).slice(0, 5);
+
+            const projectedRevenue = topProducts.reduce((s, p) => s + (p.sellingPrice * (p.salesVelocity || 0) * 30), 0);
+            const avgMarginAll = products.length > 0 ? products.reduce((s, p) => {
+                return s + (p.sellingPrice > 0 ? ((p.sellingPrice - (p.costPrice || 0)) / p.sellingPrice * 100) : 0);
+            }, 0) / products.length : 0;
+
+            const strategies = [
+                trendPct > 10 ? `📈 Revenue up ${trendPct.toFixed(0)}% WoW — stock up fast-movers before demand peaks.` : null,
+                trendPct < -10 ? `📉 Revenue down ${Math.abs(trendPct).toFixed(0)}% — run promotions on slow-movers and review pricing.` : null,
+                stockOutRisk.length > 0 ? `🚨 Place reorders for ${stockOutRisk.map(p => p.name).join(', ')} immediately — stockout imminent.` : null,
+                overstocked.length > 0 ? `📦 Reduce orders for ${overstocked.map(p => p.name).join(', ')} — ${overstocked[0]?.daysOfStock}+ days of supply tied up.` : null,
+                highMargin.length > 0 ? `💰 Prioritise availability of high-margin items: ${highMargin.map(p => p.name).join(', ')} to maximise profit.` : null,
+                lowMarginProducts.length > 0 ? `💡 Renegotiate supplier rates for ${lowMarginProducts.map(p => p.name).join(', ')} — margins below 15%.` : null,
+                nearExpiry.length > 0 ? `⏰ ${nearExpiry.length} items expiring within 30 days — discount or bundle: ${nearExpiry.map(p => p.name).join(', ')}.` : null,
+                avgMarginAll > 30 ? `✅ Strong average margin of ${avgMarginAll.toFixed(1)}% — maintain current pricing strategy.` : null,
+            ].filter(Boolean);
+
+            if (strategies.length === 0) strategies.push('✅ Inventory looks healthy. Keep monitoring sales velocity and reorder points.');
+
+            realCards.innerHTML = `
+            <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));gap:16px;margin-bottom:20px;">
+
+              <div class="card" style="border-left:4px solid #0066FF;">
+                <div class="card__header"><h3><i class="fas fa-rocket" style="color:#0066FF;"></i> Top Revenue Drivers</h3></div>
+                <div class="card__body">
+                  <p style="font-size:0.78rem;color:var(--color-text-secondary);margin-bottom:10px;">Projected monthly revenue: <strong>₹${projectedRevenue.toLocaleString('en-IN', { minimumFractionDigits: 0 })}</strong></p>
+                  ${topProducts.map((p, i) => `<div style="display:flex;justify-content:space-between;padding:7px 0;border-bottom:1px solid var(--color-border);"><span><strong>#${i + 1}</strong> ${p.name}</span><span style="color:#0066FF;font-weight:600;">₹${((p.sellingPrice || 0) * (p.salesVelocity || 0) * 30).toLocaleString('en-IN', { minimumFractionDigits: 0 })}/mo</span></div>`).join('')}
+                </div>
+              </div>
+
+              <div class="card" style="border-left:4px solid #10b981;">
+                <div class="card__header"><h3><i class="fas fa-percentage" style="color:#10b981;"></i> High-Margin Stars</h3></div>
+                <div class="card__body">
+                  ${highMargin.length > 0 ? highMargin.map(p => {
+                const m = p.sellingPrice > 0 ? ((p.sellingPrice - (p.costPrice || 0)) / p.sellingPrice * 100) : 0;
+                return `<div style="display:flex;justify-content:space-between;padding:7px 0;border-bottom:1px solid var(--color-border);"><span>${p.name}</span><span style="color:#10b981;font-weight:600;">${m.toFixed(0)}% margin</span></div>`;
+            }).join('') : '<p style="color:var(--color-text-secondary);padding:12px 0;">Add cost prices to products to see margin analysis.</p>'}
+                </div>
+              </div>
+
+              <div class="card" style="border-left:4px solid #f59e0b;">
+                <div class="card__header"><h3><i class="fas fa-snooze" style="color:#f59e0b;"></i> Slow-Mover Action Plan</h3></div>
+                <div class="card__body">
+                  ${slowMovers.length > 0 ? slowMovers.map(p => `<div style="display:flex;justify-content:space-between;padding:7px 0;border-bottom:1px solid var(--color-border);"><span>${p.name}</span><span style="color:#f59e0b;font-weight:600;">${p.salesVelocity || 0} u/day · ${p.currentStock} in stock</span></div>`).join('') : '<p style="color:var(--color-text-secondary);padding:12px 0;">✅ No slow-movers detected.</p>'}
+                  ${nearExpiry.length > 0 ? `<p style="margin-top:10px;font-size:0.78rem;color:#ef4444;">⏰ Expiring soon: ${nearExpiry.map(p => p.name).join(', ')}</p>` : ''}
+                </div>
+              </div>
+
+            </div>
+
+            <div class="card" style="margin-top:4px;">
+              <div class="card__header"><h3><i class="fas fa-lightbulb" style="color:#f59e0b;"></i> AI Sales Boost Recommendations</h3></div>
+              <div class="card__body">
+                <ul style="list-style:none;padding:0;margin:0;">
+                  ${strategies.map(s => `<li style="padding:10px 0;border-bottom:1px solid var(--color-border);font-size:0.88rem;">${s}</li>`).join('')}
+                </ul>
+              </div>
+            </div>`;
+        }
     }
 
-    // -•-•-•-•-•-•-•-•-•-•-•-•-•-•-•-•-•-•-•-•-•-•-•-•-•-•-•-•-•-•-•-•-•-•-•-•-•-•-•-•-•-•-•-•-•-•-•-•-•-•-•-•-•-•-•-•-•-•-•-•-•-•-•-•-•-•-•
+    // -"¢-"¢-"¢-"¢-"¢-"¢-"¢-"¢_prediction
     //  SALES & PROFIT HUB
-    // -•-•-•-•-•-•-•-•-•-•-•-•-•-•-•-•-•-•-•-•-•-•-•-•-•-•-•-•-•-•-•-•-•-•-•-•-•-•-•-•-•-•-•-•-•-•-•-•-•-•-•-•-•-•-•-•-•-•-•-•-•-•-•-•-•-•-•
+    // -"¢-"¢-"¢-"¢-"¢-"¢-"¢-"¢_prediction
 
     initSalesProfitHub() {
         // Set up tab switching
@@ -3920,11 +4237,14 @@ class GroceryInventorySystem {
         }
     }
 
-    // -”--”- Sold Products -”--”-
+    // - -- - Sold Products - -- -
     async loadSoldProducts() {
         const days = document.getElementById('soldDays')?.value || '30';
         try {
-            const res = await fetch(`${API_BASE}/sales?days=${days}`);
+            const token = localStorage.getItem('invexa_token');
+            const authH = { 'Content-Type': 'application/json' };
+            if (token) authH['Authorization'] = 'Bearer ' + token;
+            const res = await fetch(`${API_BASE}/sales?days=${days}`, { headers: authH });
             this.soldData = await res.json();
             this.renderSoldProducts();
         } catch (err) {
@@ -3979,7 +4299,7 @@ class GroceryInventorySystem {
             </tr>`).join('');
     }
 
-    // -”--”- Export Functions -”--”-
+    // - -- - Export Functions - --"-
     exportSoldJSON() {
         const data = this.soldData || [];
         const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
@@ -4032,9 +4352,9 @@ class GroceryInventorySystem {
         }
     }
 
-    // -•-•-•-•-•-•-•-•-•-•-•-•-•-•-•-•-•-•-•-•-•-•-•-•-•-•-•-•-•-•-•-•-•-•-•-•-•-•-•-•-•-•-•-•-•-•-•-•-•-•-•-•-•-•-•-•-•-•-•-•-•-•-•-•-•-•-•
+    // -"¢-"¢-"¢-"¢-"¢-"¢-"¢-"¢_prediction
     //  SALES CALENDAR HEATMAP
-    // -•-•-•-•-•-•-•-•-•-•-•-•-•-•-•-•-•-•-•-•-•-•-•-•-•-•-•-•-•-•-•-•-•-•-•-•-•-•-•-•-•-•-•-•-•-•-•-•-•-•-•-•-•-•-•-•-•-•-•-•-•-•-•-•-•-•-•
+    // -"¢_prediction
 
     renderSalesCalendar() {
         const container = document.getElementById('salesCalendar');
@@ -4119,9 +4439,9 @@ class GroceryInventorySystem {
         container.innerHTML = html;
     }
 
-    // -•-•-•-•-•-•-•-•-•-•-•-•-•-•-•-•-•-•-•-•-•-•-•-•-•-•-•-•-•-•-•-•-•-•-•-•-•-•-•-•-•-•-•-•-•-•-•-•-•-•-•-•-•-•-•-•-•-•-•-•-•-•-•-•-•-•-•
+    // -"¢-"¢-"¢-"¢_prediction
     //  INVOICE / RECEIPT GENERATOR
-    // -•-•-•-•-•-•-•-•-•-•-•-•-•-•-•-•-•-•-•-•-•-•-•-•-•-•-•-•-•-•-•-•-•-•-•-•-•-•-•-•-•-•-•-•-•-•-•-•-•-•-•-•-•-•-•-•-•-•-•-•-•-•-•-•-•-•-•
+    // -"¢_prediction
 
     showInvoice(saleData) {
         const body = document.getElementById('invoiceBody');
@@ -4134,7 +4454,7 @@ class GroceryInventorySystem {
         body.innerHTML = `
             <div id="invoicePrintArea" style="font-family:'Inter','Outfit',sans-serif;">
                 <div style="text-align:center;padding-bottom:16px;border-bottom:2px dashed var(--color-border);margin-bottom:16px;">
-                    <h2 style="margin:0;font-size:1.4rem;">ðŸ›’ InveXa sTacK</h2>
+                    <h2 style="margin:0;font-size:1.4rem;">InveXa sTacK</h2>
                     <p style="color:var(--color-text-secondary);font-size:0.8rem;margin:4px 0;">Grocery Inventory Management System</p>
                     <p style="font-size:0.75rem;color:var(--color-text-secondary);">Invoice #${invoiceNo}</p>
                 </div>
@@ -4167,7 +4487,7 @@ class GroceryInventorySystem {
                         <span>TOTAL</span>
                         <span style="color:#10b981;">₹${(saleData.totalAmount || 0).toLocaleString('en-IN', { minimumFractionDigits: 2 })}</span>
                     </div>
-                    <p style="text-align:center;margin-top:16px;font-size:0.75rem;color:var(--color-text-secondary);">Thank you for your purchase!<br>” InveXa sTacK ”</p>
+                    <p style="text-align:center;margin-top:16px;font-size:0.75rem;color:var(--color-text-secondary);">Thank you for your purchase!<br>" InveXa sTacK "</p>
                 </div>
             </div>
         `;

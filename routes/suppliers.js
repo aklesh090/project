@@ -1,11 +1,10 @@
 const express = require('express');
 const router = express.Router();
-const Supplier = require('../models/Supplier');
 
 // GET /api/suppliers
 router.get('/', async (req, res) => {
     try {
-        const suppliers = await Supplier.find().sort({ name: 1 });
+        const suppliers = await req.models.Supplier.find().sort({ name: 1 });
         res.json(suppliers);
     } catch (err) {
         res.status(500).json({ error: err.message });
@@ -15,7 +14,7 @@ router.get('/', async (req, res) => {
 // GET /api/suppliers/:id
 router.get('/:id', async (req, res) => {
     try {
-        const supplier = await Supplier.findById(req.params.id);
+        const supplier = await req.models.Supplier.findById(req.params.id);
         if (!supplier) return res.status(404).json({ error: 'Supplier not found' });
         res.json(supplier);
     } catch (err) {
@@ -26,6 +25,7 @@ router.get('/:id', async (req, res) => {
 // POST /api/suppliers
 router.post('/', async (req, res) => {
     try {
+        const Supplier = req.models.Supplier;
         const supplierData = {
             ...req.body,
             totalOrders: req.body.totalOrders || 0,
@@ -36,8 +36,7 @@ router.post('/', async (req, res) => {
         res.status(201).json(supplier);
     } catch (err) {
         if (err.name === 'ValidationError') {
-            const errors = Object.values(err.errors).map(e => e.message);
-            return res.status(400).json({ error: errors.join(', ') });
+            return res.status(400).json({ error: Object.values(err.errors).map(e => e.message).join(', ') });
         }
         res.status(500).json({ error: err.message });
     }
@@ -46,17 +45,14 @@ router.post('/', async (req, res) => {
 // PUT /api/suppliers/:id
 router.put('/:id', async (req, res) => {
     try {
-        const supplier = await Supplier.findByIdAndUpdate(
-            req.params.id,
-            { ...req.body },
-            { new: true, runValidators: true }
+        const supplier = await req.models.Supplier.findByIdAndUpdate(
+            req.params.id, { ...req.body }, { new: true, runValidators: true }
         );
         if (!supplier) return res.status(404).json({ error: 'Supplier not found' });
         res.json(supplier);
     } catch (err) {
         if (err.name === 'ValidationError') {
-            const errors = Object.values(err.errors).map(e => e.message);
-            return res.status(400).json({ error: errors.join(', ') });
+            return res.status(400).json({ error: Object.values(err.errors).map(e => e.message).join(', ') });
         }
         res.status(500).json({ error: err.message });
     }
@@ -65,7 +61,7 @@ router.put('/:id', async (req, res) => {
 // DELETE /api/suppliers/:id
 router.delete('/:id', async (req, res) => {
     try {
-        const supplier = await Supplier.findByIdAndDelete(req.params.id);
+        const supplier = await req.models.Supplier.findByIdAndDelete(req.params.id);
         if (!supplier) return res.status(404).json({ error: 'Supplier not found' });
         res.json({ message: 'Supplier deleted successfully' });
     } catch (err) {

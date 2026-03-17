@@ -1001,7 +1001,8 @@ select.form-control {
   color: var(--color-text-secondary);
 }
 
-.search-box input {
+.search-box input,
+.search-box select {
   padding-left: var(--space-32);
 }
 

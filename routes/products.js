@@ -1,18 +1,14 @@
 const express = require('express');
 const router = express.Router();
-const Product = require('../models/Product');
-const StockAdjustment = require('../models/StockAdjustment');
 
 // GET /api/products - list all products with optional filtering
 router.get('/', async (req, res) => {
     try {
+        const Product = req.models.Product;
         const { category, search, stockFilter } = req.query;
         let query = {};
 
-        if (category) {
-            query.category = category;
-        }
-
+        if (category) query.category = category;
         if (search) {
             query.$or = [
                 { name: { $regex: search, $options: 'i' } },
@@ -24,7 +20,6 @@ router.get('/', async (req, res) => {
 
         let products = await Product.find(query).sort({ name: 1 });
 
-        // Apply stock filter in-memory (uses virtual)
         if (stockFilter) {
             products = products.filter(p => p.stockStatus === stockFilter);
         }
@@ -35,10 +30,10 @@ router.get('/', async (req, res) => {
     }
 });
 
-// GET /api/products/:id - get single product
+// GET /api/products/:id
 router.get('/:id', async (req, res) => {
     try {
-        const product = await Product.findById(req.params.id);
+        const product = await req.models.Product.findById(req.params.id);
         if (!product) return res.status(404).json({ error: 'Product not found' });
         res.json(product);
     } catch (err) {
@@ -46,14 +41,11 @@ router.get('/:id', async (req, res) => {
     }
 });
 
-// POST /api/products - create new product
+// POST /api/products
 router.post('/', async (req, res) => {
     try {
-        const productData = {
-            ...req.body,
-            lastRestocked: new Date()
-        };
-        const product = new Product(productData);
+        const Product = req.models.Product;
+        const product = new Product({ ...req.body, lastRestocked: new Date() });
         await product.save();
         res.status(201).json(product);
     } catch (err) {
@@ -65,13 +57,11 @@ router.post('/', async (req, res) => {
     }
 });
 
-// PUT /api/products/:id - update product
+// PUT /api/products/:id
 router.put('/:id', async (req, res) => {
     try {
-        const product = await Product.findByIdAndUpdate(
-            req.params.id,
-            { ...req.body },
-            { new: true, runValidators: true }
+        const product = await req.models.Product.findByIdAndUpdate(
+            req.params.id, { ...req.body }, { new: true, runValidators: true }
         );
         if (!product) return res.status(404).json({ error: 'Product not found' });
         res.json(product);
@@ -84,10 +74,12 @@ router.put('/:id', async (req, res) => {
     }
 });
 
-// PATCH /api/products/:id/stock - adjust stock
+// PATCH /api/products/:id/stock
 router.patch('/:id/stock', async (req, res) => {
     try {
-        const { adjustmentType, quantity, reason, notes, user } = req.body;
+        const Product = req.models.Product;
+        const StockAdjustment = req.models.StockAdjustment;
+        const { adjustmentType, quantity, reason, notes } = req.body;
         const product = await Product.findById(req.params.id);
 
         if (!product) return res.status(404).json({ error: 'Product not found' });
@@ -115,17 +107,14 @@ router.patch('/:id/stock', async (req, res) => {
         product.currentStock = newStock;
         await product.save();
 
-        // Record the adjustment
         const adjustment = new StockAdjustment({
             productId: product._id,
             productName: product.name,
-            oldStock,
-            newStock,
-            adjustmentType,
+            oldStock, newStock, adjustmentType,
             quantity: qty,
             reason: reason || 'Manual adjustment',
             notes: notes || '',
-            user: user || 'System User'
+            user: req.user?.fullName || 'System User'
         });
         await adjustment.save();
 
@@ -135,10 +124,10 @@ router.patch('/:id/stock', async (req, res) => {
     }
 });
 
-// DELETE /api/products/:id - delete product
+// DELETE /api/products/:id
 router.delete('/:id', async (req, res) => {
     try {
-        const product = await Product.findByIdAndDelete(req.params.id);
+        const product = await req.models.Product.findByIdAndDelete(req.params.id);
         if (!product) return res.status(404).json({ error: 'Product not found' });
         res.json({ message: 'Product deleted successfully', product });
     } catch (err) {

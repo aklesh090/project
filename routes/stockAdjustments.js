@@ -1,10 +1,10 @@
 const express = require('express');
 const router = express.Router();
-const StockAdjustment = require('../models/StockAdjustment');
 
 // GET /api/stock-adjustments
 router.get('/', async (req, res) => {
     try {
+        const StockAdjustment = req.models.StockAdjustment;
         const { productId, limit = 50 } = req.query;
         let query = {};
         if (productId) query.productId = productId;
